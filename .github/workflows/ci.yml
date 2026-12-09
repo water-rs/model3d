@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   MACOSX_DEPLOYMENT_TARGET: "26.0"
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"

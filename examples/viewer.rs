@@ -19,10 +19,10 @@ use std::sync::Arc;
 
 use clap::Parser;
 use nami::{Signal, binding};
+use waterui_graphics::backend::GpuContentLeaf;
 use waterui_graphics::gpu::runtime::GpuContentRenderer;
 use waterui_graphics::gpu::wgpu;
-use waterui_graphics::gpu::{Display, FrameTime};
-use waterui_graphics::gpu::{GpuContentView, RedrawHandle};
+use waterui_graphics::gpu::{Display, FrameTime, RedrawHandle};
 use waterui_graphics::input::{
     Key, Modifiers, NamedKey, ScrollPhase, ScrollUnit, SurfaceInputEvent, SurfacePointerButton,
 };
@@ -53,7 +53,7 @@ enum Wake {
 
 struct Host {
     runtime: GpuRuntime,
-    view: GpuContentView,
+    view: GpuContentLeaf,
     /// Kept for validated clip cycling/seek — `select_clip`/`seek` reject
     /// handles minted by another asset.
     model: Model,
@@ -111,13 +111,13 @@ impl Host {
         });
         let size = OffscreenSize::try_from_pixels(size_px.width, size_px.height)
             .ok_or("zero-size window")?;
-        self.renderer = Some(GpuContentRenderer::new(
+        self.renderer = Some(pollster::block_on(GpuContentRenderer::new(
             &self.runtime,
             self.runtime.context(),
             self.view.take_engine_content(),
             size,
             redraw,
-        )?);
+        ))?);
         self.scale = window.scale_factor() as f32;
         self.window = Some(window);
         self.surface = Some(surface);
@@ -242,17 +242,17 @@ impl Host {
                 return Err("surface texture acquisition failed validation".into());
             }
         };
-        renderer.present(
-            &output.texture,
-            Display {
-                scale: f64::from(self.scale),
-                headroom: 1.0,
-            },
-            FrameTime::now(),
-        )?;
+        let size = OffscreenSize::try_from_pixels(output.texture.width(), output.texture.height())
+            .ok_or("zero-size surface")?;
+        let display = Display {
+            scale: f64::from(self.scale),
+            headroom: 1.0,
+        };
+        let frame_result = renderer.render_frame(size, display, FrameTime::now())?;
+        renderer.composite(&frame_result, &output.texture, display);
         window.pre_present_notify();
-        // The fork presents through the queue (`SurfaceTexture::present` is
-        // gone); dropping an unpresented texture discards the frame.
+        // wgpu 30 presents through the queue; dropping an unpresented texture
+        // discards the frame.
         self.runtime.context().queue().present(output);
         Ok(())
     }

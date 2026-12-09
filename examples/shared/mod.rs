@@ -228,8 +228,7 @@ pub fn workload_stats(bytes: &[u8]) -> Result<WorkloadStats, Box<dyn Error>> {
     let mut stack: Vec<gltf::Node<'_>> = document
         .default_scene()
         .or_else(|| document.scenes().next())
-        .map(|scene| scene.nodes().collect())
-        .unwrap_or_default();
+        .map_or_default(|scene| scene.nodes().collect());
     while let Some(node) = stack.pop() {
         if let Some(mesh) = node.mesh() {
             rendered_mesh_instances += 1;

@@ -18,12 +18,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use glam::Vec3;
 use nami::Signal;
-use nami::signal::IntoComputed;
-use waterui_core::{Binding, Computed, Environment, View};
+use nami::signal::IntoSignal;
+use waterui_core::{Binding, Computed, Environment, Str, View};
 use waterui_graphics::WorkingColor;
+use waterui_graphics::backend::GpuContentLeaf;
 use waterui_graphics::color::working;
 use waterui_graphics::color::{Srgb, srgb_to_linear};
-use waterui_graphics::gpu::{Context, Frame, GpuContent, GpuContentView, RedrawHandle};
+use waterui_graphics::gpu::{Context, Frame, GpuContent, GpuView, RedrawHandle};
 use waterui_graphics::input::{
     Key, Modifiers, NamedKey, Point, ScrollUnit, SurfaceInputEvent, SurfacePointerButton,
 };
@@ -34,7 +35,7 @@ use crate::playback::Playback;
 use crate::render::{FrameParams, Renderer};
 
 // `Model`, `Lighting` and `OrbitCamera`/`Playback` are plain values in
-// signals — constant `Signal` impls let them flow through `IntoComputed`.
+// signals — constant `Signal` impls let them flow through `IntoSignal`.
 nami::impl_constant!(Model);
 nami::impl_constant!(Lighting);
 
@@ -203,6 +204,8 @@ impl std::fmt::Debug for ModelContent {
 }
 
 impl GpuContent for ModelContent {
+    type Params = ();
+
     fn setup(&mut self, gpu: &Context<'_>) {
         // Install the wake handle for UI watchers, then (re)build every
         // device-bound resource. A device loss lands here again with fresh
@@ -232,7 +235,7 @@ impl GpuContent for ModelContent {
             renderer.upload(&snap.model);
         }
 
-        let aspect = frame.width as f32 / frame.height.max(1) as f32;
+        let aspect = frame.width() as f32 / frame.height().max(1) as f32;
         self.aspect_bits.store(aspect.to_bits(), Ordering::Relaxed);
 
         // Clock: an authored revision change adopts the published state
@@ -247,7 +250,7 @@ impl GpuContent for ModelContent {
                 .model
                 .clip(&handle)
                 .expect("playback clip must resolve against the uploaded model");
-            self.playback.advance(frame.delta, clip.duration());
+            self.playback.advance(frame.delta(), clip.duration());
         }
 
         // Effective camera: while auto-fit is active the renderer fits the
@@ -261,7 +264,7 @@ impl GpuContent for ModelContent {
             revision: self.seen_revision,
             playback: self.playback.clone(),
             camera,
-            logical_height: frame.height as f32 / frame.scale.max(1e-6),
+            logical_height: frame.height() as f32 / frame.scale().max(1e-6),
             aspect,
         })));
         let camera = &camera;
@@ -290,20 +293,20 @@ impl GpuContent for ModelContent {
             clear: snap.clear,
         };
         let mut encoder = frame
-            .device
+            .device()
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("model3d frame"),
             });
         renderer
             .draw(
                 &mut encoder,
-                frame.view,
-                (frame.width, frame.height),
+                frame.view(),
+                (frame.width(), frame.height()),
                 &params,
                 &self.playback,
             )
             .expect("playback clip must resolve against the uploaded model");
-        frame.queue.submit([encoder.finish()]);
+        frame.queue().submit([encoder.finish()]);
 
         // Keep frames coming only while the clip is actually playing.
         if self.playback.is_playing() && self.playback.clip().is_some() {
@@ -319,7 +322,7 @@ impl GpuContent for ModelContent {
 
 /// A glTF 3D model viewer.
 ///
-/// `Model3D` is a `WaterUI` [`View`] hosting a [`GpuContentView`]. The model is
+/// `Model3D` is a `WaterUI` [`View`] hosting a [`GpuContentLeaf`]. The model is
 /// a signal: swapping the [`Binding`]/[`Computed`] value uploads the new
 /// asset once and redraws — the view tree is never rebuilt. Camera and
 /// playback are explicit `Binding`s the application owns; pointer and
@@ -353,8 +356,8 @@ pub struct Model3D {
 
 impl Model3D {
     /// A viewer for `model` — a loaded [`Model`], a `Binding<Model>`, or a
-    /// `Computed<Model>`; all are accepted via [`IntoComputed`].
-    pub fn new(model: impl IntoComputed<Model>) -> Self {
+    /// `Computed<Model>`; all are accepted via [`IntoSignal`].
+    pub fn new(model: impl IntoSignal<Model>) -> Self {
         Self {
             model: model.into_computed(),
             camera: nami::binding(OrbitCamera::new()),
@@ -393,14 +396,14 @@ impl Model3D {
     /// `waterui_graphics::color::working::from_linear_srgb` or resolve a
     /// [`waterui_graphics::Color`] and feed its components.
     #[must_use]
-    pub fn background(mut self, color: impl IntoComputed<WorkingColor>) -> Self {
+    pub fn background(mut self, color: impl IntoSignal<WorkingColor>) -> Self {
         self.background = color.into_computed();
         self
     }
 
     /// Lighting and exposure parameters (reactive).
     #[must_use]
-    pub fn lighting(mut self, lighting: impl IntoComputed<Lighting>) -> Self {
+    pub fn lighting(mut self, lighting: impl IntoSignal<Lighting>) -> Self {
         self.lighting = lighting.into_computed();
         self
     }
@@ -434,14 +437,14 @@ impl Model3D {
         self
     }
 
-    /// Consumes the view into the [`GpuContentView`] a GPU backend hosts.
+    /// Consumes the view into the [`GpuContentLeaf`] a GPU backend hosts.
     ///
     /// Watches on the reactive inputs are installed here once — they publish
     /// snapshots and wake the host through the slot the content installs at
     /// `setup`; their guards are retained by the returned view's input and
     /// frame closures for the view's whole lifetime.
     #[must_use]
-    pub fn into_surface(self) -> GpuContentView {
+    pub fn into_surface(self) -> GpuContentLeaf {
         let shared = SurfaceShared {
             inputs: Arc::new(ArcSwap::from_pointee(self.render_inputs())),
             redraw_slot: Arc::new(ArcSwapOption::empty()),
@@ -468,10 +471,12 @@ impl Model3D {
         let input_handler = self.input_handler(&shared);
 
         let label = self.accessibility_label.clone();
-        GpuContentView::new(content)
-            .on_input(input_handler)
-            .on_frame(frame_hook)
-            .labeled(label)
+        GpuContentLeaf::from(
+            GpuView::new(content)
+                .on_input(input_handler)
+                .on_frame(frame_hook)
+                .offered_label(Some(Str::from(label))),
+        )
     }
 
     /// The immutable UI→renderer snapshot the watchers keep publishing.

@@ -1,0 +1,6 @@
+[env]
+# Cherenkov's Apple build script validates the deployment target and refuses
+# anything older than macOS/iOS 26. A dependency's `.cargo/config.toml` does
+# not propagate downstream, so the floor is set here.
+MACOSX_DEPLOYMENT_TARGET = "26.0"
+IPHONEOS_DEPLOYMENT_TARGET = "26.0"

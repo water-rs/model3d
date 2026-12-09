@@ -2,7 +2,7 @@
 
 A [WaterUI](https://github.com/water-rs/waterui) component that loads and renders
 glTF 2.0 models on GPU. Built on `waterui-graphics`' shared GPU runtime
-(wgpu 30): `Model3D` produces a `GpuContentView` whose `GpuContent` renders
+(wgpu 30): `Model3D` produces a `GpuContentLeaf` whose `GpuContent` renders
 on the engine's render thread into a premultiplied linear Display-P3 target.
 This crate always consumes wgpu through the `waterui_graphics::gpu::wgpu`
 re-export so the wgpu pin lives in exactly one place.
@@ -26,9 +26,9 @@ maintainer hardware (Apple Silicon) and will be documented once measured.
   bounds fitting (`OrbitCamera::fit(&bounds, aspect)`)
 - Reactive `Playback` control (clip selection, seek, pause/play) through
   `nami` bindings — state changes drive redraws automatically
-- `GpuContentView` integration for GPU-content-hosting backends, plus
-  headless offscreen rendering (`GpuRuntime::render_content`) for snapshots
-  and tests
+- `GpuContentLeaf` integration for GPU-content-hosting backends, plus
+  headless offscreen rendering (`Engine::gpu_producer` / `Offscreen`) for
+  snapshots and tests
 
 ## Usage
 
@@ -51,7 +51,7 @@ playback.select_clip(&model, clip)?;
 playback.seek(&model, std::time::Duration::from_secs(1))?;
 playback.play();
 
-// `Model3D` is a WaterUI view. `into_surface` gives the `GpuContentView`
+// `Model3D` is a WaterUI view. `into_surface` gives the `GpuContentLeaf`
 // a GPU-content-hosting backend presents.
 let surface = Model3D::new(model)
     .camera(nami::binding(camera))

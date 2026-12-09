@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   MACOSX_DEPLOYMENT_TARGET: "26.0"
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
@@ -69,16 +73,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ${{ matrix.os }}
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
       - name: Fetch pinned reference models
         run: python scripts/fetch_models.py
       - name: CPU unit tests
-        run: cargo test --locked --lib --test model --test assets
+        run: cargo test --locked --workspace --lib --tests
       - name: Doc tests
-        run: cargo test --locked --doc
+        run: cargo test --locked --workspace --doc
       # GPU tests are #[ignore]d and opt-in; they only run on macOS where
       # Metal is always available. Linux/Windows runs above never invoke them.
       - name: GPU tests (Metal)
@@ -130,12 +134,22 @@ jobs:
           python-version: "3.x"
       - run: python -m py_compile scripts/fetch_models.py
 
+  gallery:
+    name: Visual Gallery
+    needs: bump
+    uses: water-rs/.github/.github/workflows/visual-gallery.yml@main
+    with:
+      backend: hydrolysis
+      platform: linux
+      path: examples/model3d
+      artifact-name: "model3d-visual-gallery"
+
   result:
     # The single check the `main` ruleset requires: it passes when every
     # job passed or was skipped (release-plz bump pull requests skip all).
     name: CI result
     if: always()
-    needs: [bump, fmt, check, mobile, fixture-script]
+    needs: [bump, fmt, check, mobile, fixture-script, gallery]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results

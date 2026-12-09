@@ -1,9 +1,13 @@
+[workspace]
+members = ["examples/model3d"]
+resolver = "2"
+
 [package]
 name = "waterui-model3d"
 version = "0.1.0"
 authors = ["Lexo Liu <me@lexo.cool>"]
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 description = "High-performance glTF 3D model viewer component for WaterUI"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/water-rs/model3d"
@@ -12,17 +16,12 @@ categories = ["graphics", "gui"]
 
 # `Model3D` is a WaterUI `View` whose pixels come from a `GpuContent` hosted
 # by `waterui-graphics`' shared GPU runtime, so the crate lives in the same
-# dependency universe as upstream `dev`: waterui-core + waterui-graphics +
-# nami 0.13. The exact upstream commit is recorded in Cargo.lock.
-#
-# Consumers must carry the `[patch.crates-io]` block below: `[patch]` in a
-# dependency's manifest does not propagate downstream, so without it this
-# graph resolves the crates.io wgpu/suiteki builds while waterui resolves the
-# water-rs forks — two different `wgpu`/`Signal` types.
+# dependency universe as `waterui` `main`: waterui-core + waterui-graphics +
+# nami 0.14. The exact upstream commit is recorded in Cargo.lock.
 [dependencies]
 waterui-core = { git = "https://github.com/water-rs/waterui", branch = "main" }
 waterui-graphics = { git = "https://github.com/water-rs/waterui", branch = "main" }
-nami = "0.13"
+nami = "0.14"
 wgpu = "30"
 gltf = { version = "1.4.1", features = [
     "extensions",
@@ -46,6 +45,7 @@ pollster = "1"
 serde = { version = "1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
+waterui-graphics = { git = "https://github.com/water-rs/waterui", branch = "main", features = ["gpu", "image-decode"] }
 
 # The interactive `viewer` example hosts the view in a winit window; winit's
 # AndroidActivity path does not compile for plain ELF binaries, so the
@@ -53,24 +53,25 @@ tracing-subscriber = "0.3"
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 winit = "0.30"
 
-# Every wgpu-family crate must resolve to the water-rs fork: upstream waterui
-# patches them for a hal fix (branch fix/metal-shared-memory-v30) and `[patch]` does not
-# apply downstream. suiteki 0.1.1 on crates.io implements nami-core 0.3's
-# `Signal`; suiteki dev implements 0.5's (water-rs/suiteki#29).
+# Consumers must carry the `[patch.crates-io]` block below: `[patch]` in a
+# dependency's manifest does not propagate downstream.
+# suiteki 0.1.1 on crates.io implements nami-core 0.3's `Signal`; suiteki `main`
+# implements 0.6's (water-rs/suiteki#35). shaderloom and wgpu-external-frame
+# follow their `main` branches to match `waterui`.
 [patch.crates-io]
-naga = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-naga-types = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-core = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-core-deps-apple = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-core-deps-emscripten = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-hal = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-naga-bridge = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
-wgpu-types = { git = "https://github.com/water-rs/wgpu", branch = "fix/metal-shared-memory-v30" }
 suiteki = { git = "https://github.com/water-rs/suiteki", branch = "main" }
 shaderloom = { git = "https://github.com/water-rs/shaderloom", branch = "main" }
 wgpu-external-frame = { git = "https://github.com/water-rs/wgpu-external-frame", branch = "main" }
+waterui-svg = { git = "https://github.com/water-rs/svg", branch = "main" }
+waterui-core = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-graphics = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-layout = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterui-macros = { git = "https://github.com/water-rs/waterui", branch = "main" }
+waterkit-build = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-clipboard = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-core = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-dialog = { git = "https://github.com/water-rs/waterkit", branch = "main" }
+waterkit-fs = { git = "https://github.com/water-rs/waterkit", branch = "main" }
 
 [lints.rust]
 missing_docs = "warn"

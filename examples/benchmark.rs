@@ -13,8 +13,11 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use nami::{Binding, Signal};
-use waterui_graphics::gpu::wgpu;
-use waterui_graphics::gpu::{Context, Frame, GpuContent, GpuContentView, RedrawHandle};
+use waterui_graphics::OffscreenSize;
+use waterui_graphics::backend::GpuContentLeaf;
+use waterui_graphics::backend::cherenkov::Next;
+use waterui_graphics::gpu::runtime::GpuContentRenderer;
+use waterui_graphics::gpu::{Display, FrameTime, GpuRuntime, RedrawHandle, wgpu};
 use waterui_model3d::{Model, Model3D, OrbitCamera};
 
 use shared::CommonArgs;
@@ -37,36 +40,6 @@ struct Args {
     /// Change the camera by this many radians per frame; zero tests static idle.
     #[arg(long, default_value_t = 0.0)]
     orbit_step: f32,
-}
-
-struct Gpu {
-    instance: wgpu::Instance,
-    adapter: wgpu::Adapter,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-}
-
-/// Requests a hardware adapter and device. Async initialization ends before
-/// the synchronous device polling loop.
-fn init_gpu() -> Result<Gpu> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        apply_limit_buckets: false,
-        compatible_surface: None,
-    }))?;
-    shared::require_hardware_adapter(&adapter)?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("model3d-benchmark"),
-        ..Default::default()
-    }))?;
-    Ok(Gpu {
-        instance,
-        adapter,
-        device,
-        queue,
-    })
 }
 
 fn completed(device: &wgpu::Device) -> Result<()> {
@@ -100,13 +73,11 @@ fn aspect(width: u32, height: u32) -> f32 {
 
 /// One persistent render target driven frame by frame, the way a host does.
 struct Driver {
-    surface: GpuContentView,
-    content: Box<dyn GpuContent>,
+    surface: GpuContentLeaf,
+    renderer: GpuContentRenderer,
     camera: Binding<OrbitCamera>,
     orbit_step: f32,
-    target: wgpu::Texture,
-    view: wgpu::TextureView,
-    size: (u32, u32),
+    size: OffscreenSize,
     elapsed: Duration,
 }
 
@@ -115,7 +86,7 @@ impl Driver {
 
     /// Advances the camera and the clock, renders, and reports whether the
     /// content asked for another frame.
-    fn frame(&mut self, gpu: &Gpu) -> Result<bool> {
+    fn frame(&mut self) -> Result<bool> {
         if self.orbit_step != 0.0 {
             let mut next = self.camera.snapshot();
             next.set_yaw(next.yaw() + self.orbit_step)?;
@@ -123,37 +94,16 @@ impl Driver {
         }
         self.surface.frame();
         self.elapsed += Self::DELTA;
-        let mut frame = Frame::new(
-            &gpu.device,
-            &gpu.queue,
-            &self.target,
-            &self.view,
-            FORMAT,
+        let rendered = self.renderer.render_frame(
             self.size,
-            1.0,
-            (self.elapsed, Self::DELTA),
-            None,
-        );
-        self.content.render(&mut frame);
-        Ok(frame.redraw_requested())
+            Display {
+                scale: 1.0,
+                headroom: 1.0,
+            },
+            FrameTime::now(),
+        )?;
+        Ok(!matches!(rendered.next(), Next::Idle))
     }
-}
-
-fn render_target(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("model3d-benchmark-target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    })
 }
 
 struct Measurement {
@@ -165,20 +115,25 @@ struct Measurement {
 
 /// Runs the warmup and measured frames after readiness; every frame waits
 /// for GPU completion before the next one starts.
-fn measure(driver: &mut Driver, gpu: &Gpu, args: &Args, wakes: &AtomicU64) -> Result<Measurement> {
+fn measure(
+    driver: &mut Driver,
+    device: &wgpu::Device,
+    args: &Args,
+    wakes: &AtomicU64,
+) -> Result<Measurement> {
     let mut frame_requests = 0u64;
     for _ in 0..args.warmup {
-        frame_requests += u64::from(driver.frame(gpu)?);
-        completed(&gpu.device)?;
+        frame_requests += u64::from(driver.frame()?);
+        completed(device)?;
     }
     let samples = args.frames.get() as usize;
     let mut submit_ms = Vec::with_capacity(samples);
     let mut completed_ms = Vec::with_capacity(samples);
     for _ in 0..samples {
         let start = Instant::now();
-        frame_requests += u64::from(driver.frame(gpu)?);
+        frame_requests += u64::from(driver.frame()?);
         let submitted = Instant::now();
-        completed(&gpu.device)?;
+        completed(device)?;
         let done = Instant::now();
         submit_ms.push(milliseconds(submitted.duration_since(start)));
         completed_ms.push(milliseconds(done.duration_since(start)));
@@ -197,16 +152,19 @@ fn main() -> Result<()> {
     if !args.orbit_step.is_finite() {
         return Err("--orbit-step must be finite".into());
     }
-    let gpu = init_gpu()?;
+    let runtime = pollster::block_on(GpuRuntime::new())?;
+    let context = runtime.context();
+    shared::require_hardware_adapter(context.adapter())?;
     let load_started = Instant::now();
     let model = pollster::block_on(Model::load(args.common.model.clone()))?;
     let asset_load_ms = milliseconds(load_started.elapsed());
     let workload = shared::workload_stats(&std::fs::read(&args.common.model)?)?;
-    let size = (args.common.width.get(), args.common.height.get());
+    let size_px = (args.common.width.get(), args.common.height.get());
+    let size = OffscreenSize::try_from_pixels(size_px.0, size_px.1).ok_or("zero-size render")?;
     let camera = nami::binding(shared::camera(
         &model,
         &args.common,
-        aspect(size.0, size.1),
+        aspect(size_px.0, size_px.1),
     )?);
     let playback = shared::playback(&model, args.common.clip.as_deref(), args.common.time, false)?;
     let animated = args.common.clip.is_some();
@@ -215,45 +173,39 @@ fn main() -> Result<()> {
         .camera(camera.clone())
         .playback(nami::binding(playback))
         .into_surface();
-    let content = surface.take_content();
-    let target = render_target(&gpu.device, size);
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut driver = Driver {
-        surface,
-        content,
-        camera,
-        orbit_step: args.orbit_step,
-        target,
-        view,
-        size,
-        elapsed: Duration::ZERO,
-    };
     let wakes = Arc::new(AtomicU64::new(0));
     let count = Arc::clone(&wakes);
     let setup_started = Instant::now();
-    driver.content.setup(&Context::new(
-        &gpu.instance,
-        &gpu.adapter,
-        &gpu.device,
-        &gpu.queue,
-        FORMAT,
+    let renderer = pollster::block_on(GpuContentRenderer::new(
+        &runtime,
+        context.clone(),
+        surface.take_engine_content(),
+        size,
         RedrawHandle::new(move || {
             count.fetch_add(1, Ordering::Relaxed);
         }),
-    ));
+    ))?;
     let setup_cpu_ms = milliseconds(setup_started.elapsed());
+    let mut driver = Driver {
+        surface,
+        renderer,
+        camera,
+        orbit_step: args.orbit_step,
+        size,
+        elapsed: Duration::ZERO,
+    };
     // Always initialize fully, including --warmup=0. Setup uploads and the
     // first frame's requests are excluded from idle and timing accounting.
-    driver.frame(&gpu)?;
-    completed(&gpu.device)?;
+    driver.frame()?;
+    completed(context.device())?;
     let setup_and_first_frame_ms = milliseconds(setup_started.elapsed());
     wakes.store(0, Ordering::Relaxed);
-    let mut measured = measure(&mut driver, &gpu, &args, &wakes)?;
+    let mut measured = measure(&mut driver, context.device(), &args, &wakes)?;
     let idle = measured.frame_requests == 0 && measured.wake_requests == 0;
     let output = serde_json::json!({
-        "adapter": shared::adapter_report(&gpu.adapter), "workload": workload,
+        "adapter": shared::adapter_report(context.adapter()), "workload": workload,
         "config": {
-            "model": args.common.model, "width": size.0, "height": size.1,
+            "model": args.common.model, "width": size_px.0, "height": size_px.1,
             "format": format!("{FORMAT:?}"), "samples": args.frames.get(),
             "warmup": args.warmup, "readiness_frames": 1,
             "clip": args.common.clip, "orbit_step": args.orbit_step,

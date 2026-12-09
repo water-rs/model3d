@@ -21,8 +21,9 @@ use std::error::Error;
 use std::io::stdout;
 
 use clap::Parser;
-use waterui_graphics::gpu::{Context, Frame, GpuContent, GpuContentView};
-use waterui_graphics::{GpuRuntime, OffscreenSize};
+use waterui_graphics::OffscreenSize;
+use waterui_graphics::gpu::{FrameTime, GpuRuntime, Offscreen, OffscreenFormat};
+use waterui_graphics::offscreen::OffscreenImage;
 use waterui_model3d::{Model, Model3D};
 
 use shared::CommonArgs;
@@ -37,25 +38,6 @@ struct OffscreenArgs {
     /// Destination PNG path; missing parent directories are created.
     #[arg(long, value_name = "PATH")]
     output: std::path::PathBuf,
-}
-
-/// `GpuRuntime::render_content` takes `impl GpuContent` while a view hands
-/// back `Box<dyn GpuContent>` (the trait has no blanket impl), so forward the
-/// three methods explicitly — a private headless host wrapper, not a shim.
-struct Headless(Box<dyn GpuContent>);
-
-impl GpuContent for Headless {
-    fn setup(&mut self, gpu: &Context<'_>) {
-        self.0.setup(gpu);
-    }
-
-    fn render(&mut self, frame: &mut Frame<'_>) {
-        self.0.render(frame);
-    }
-
-    fn is_opaque(&self) -> bool {
-        self.0.is_opaque()
-    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -86,17 +68,24 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Transparent background, matching the live view's default so the PNG
     // alpha channel composites identically.
-    let mut surface: GpuContentView = Model3D::new(model)
+    let mut surface = Model3D::new(model)
         .camera(nami::binding(camera))
         .playback(nami::binding(playback))
         .into_surface();
-    let content = Headless(surface.take_content());
-
-    let size = OffscreenSize::try_from_pixels(width, height).ok_or("zero-size render requested")?;
-    // `render_content` runs the real GpuContent through the engine's
-    // offscreen surface — the same premultiplied linear Display-P3 pipeline a
-    // hosted view renders — then reads it back in one synchronous call.
-    let image = runtime.render_content(content, size, 1.0);
+    let _size =
+        OffscreenSize::try_from_pixels(width, height).ok_or("zero-size render requested")?;
+    surface.frame();
+    let engine = runtime.engine_on(&runtime.context())?;
+    let offscreen = engine.surface(
+        Offscreen::new((width, height), OffscreenFormat::LinearF16),
+        || {},
+    )?;
+    let producer = engine.gpu_producer(surface.take_engine_content());
+    offscreen.update(|tx| {
+        tx[offscreen.root()].content(producer.at((width, height)));
+    });
+    engine.render(FrameTime::now())?;
+    let image = OffscreenImage::from_readback(&offscreen.readback()?);
 
     // Blocking filesystem + PNG encode on main, outside any executor.
     if let Some(parent) = args.output.parent() {

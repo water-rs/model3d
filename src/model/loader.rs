@@ -59,16 +59,14 @@ impl TextureRefExt for gltf::texture::Info<'_> {
         self.tex_coord()
     }
     fn transform_parts(&self) -> TextureTransformParts {
-        self.texture_transform()
-            .map(|t| {
-                (
-                    Some(t.offset()),
-                    Some(t.rotation()),
-                    Some(t.scale()),
-                    t.tex_coord(),
-                )
-            })
-            .unwrap_or_default()
+        self.texture_transform().map_or_default(|t| {
+            (
+                Some(t.offset()),
+                Some(t.rotation()),
+                Some(t.scale()),
+                t.tex_coord(),
+            )
+        })
     }
 }
 

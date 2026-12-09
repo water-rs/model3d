@@ -6,8 +6,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use waterui_graphics::gpu::wgpu;
-use waterui_graphics::gpu::{Context, Frame, RedrawHandle};
+use waterui_graphics::OffscreenSize;
+use waterui_graphics::backend::cherenkov::Next;
+use waterui_graphics::gpu::interop::GpuContentBox;
+use waterui_graphics::gpu::runtime::GpuContentRenderer;
+use waterui_graphics::gpu::{Display, FrameTime, GpuRuntime, RedrawHandle, wgpu};
 use waterui_model3d::{Model, Model3D};
 
 #[test]
@@ -26,62 +29,37 @@ fn static_content_stays_idle_and_recreates_all_device_resources() {
     ]);
     let model = pollster::block_on(Model::from_glb(support::glb(&document))).unwrap();
     let mut surface = Model3D::new(model).into_surface();
-    let mut content = surface.take_content();
+    let runtime = pollster::block_on(GpuRuntime::new()).expect("hardware GPU runtime");
+    let size = OffscreenSize::try_from_pixels(256, 256).expect("non-zero test size");
+    let display = Display {
+        scale: 1.0,
+        headroom: 1.0,
+    };
     let wakes = Arc::new(AtomicU64::new(0));
-    for _ in 0..2 {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-            compatible_surface: None,
-        }))
-        .expect("hardware adapter");
-        assert_ne!(adapter.get_info().device_type, wgpu::DeviceType::Cpu);
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-        let format = wgpu::TextureFormat::Rgba16Float;
+    let mut context = runtime.context();
+    for pass in 0..2 {
+        assert_ne!(
+            context.adapter().get_info().device_type,
+            wgpu::DeviceType::Cpu
+        );
         let count = Arc::clone(&wakes);
-        content.setup(&Context::new(
-            &instance,
-            &adapter,
-            &device,
-            &queue,
-            format,
+        let mut renderer = pollster::block_on(GpuContentRenderer::new(
+            &runtime,
+            context.clone(),
+            GpuContentBox::new(surface.engine_content()),
+            size,
             RedrawHandle::new(move || {
                 count.fetch_add(1, Ordering::Relaxed);
             }),
-        ));
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("model3d-recreation-test"),
-            size: wgpu::Extent3d {
-                width: 256,
-                height: 256,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        ))
+        .expect("GPU content renderer mounts");
         for index in 0..3 {
             surface.frame();
-            let mut frame = Frame::new(
-                &device,
-                &queue,
-                &texture,
-                &view,
-                format,
-                (256, 256),
-                1.0,
-                (Duration::from_millis(index * 16), Duration::from_millis(16)),
-                None,
-            );
-            content.render(&mut frame);
-            device
+            let frame_result = renderer
+                .render_frame(size, display, FrameTime::now())
+                .expect("frame renders");
+            context
+                .device()
                 .poll(wgpu::PollType::Wait {
                     submission_index: None,
                     timeout: Some(Duration::from_secs(10)),
@@ -89,8 +67,9 @@ fn static_content_stays_idle_and_recreates_all_device_resources() {
                 .unwrap();
             if index > 0 {
                 assert!(
-                    !frame.redraw_requested(),
-                    "paused static scene requested another frame"
+                    matches!(frame_result.next(), Next::Idle),
+                    "paused static scene requested another frame: {:?}",
+                    frame_result.next()
                 );
                 assert_eq!(
                     wakes.load(Ordering::Relaxed),
@@ -99,6 +78,12 @@ fn static_content_stays_idle_and_recreates_all_device_resources() {
                 );
             }
             wakes.store(0, Ordering::Relaxed);
+        }
+        if pass == 0 {
+            let generation = context.generation();
+            context.mark_device_lost_for_testing("device recreation test");
+            context = pollster::block_on(runtime.context_after(generation))
+                .expect("rebuilt context after device loss");
         }
     }
 }
